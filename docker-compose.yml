@@ -1,7 +1,9 @@
-# Local stack for the midterm: PostgreSQL + pgAdmin + Kestra + the pipeline image,
-# on one shared network. Values come from .env (copy .env.example first).
+# Local orchestration for the cloud pipeline: Kestra (with Postgres as its
+# state store) and the pipeline image, on one shared network. The data itself
+# lives in GCS and BigQuery. Values come from .env (copy .env.example first).
 
 services:
+  # Kestra's own state (flows, executions, queue); no pipeline data in here
   postgres:
     image: postgres:17
     container_name: rage-postgres
@@ -13,7 +15,7 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # runs once, only when the volume is empty (reset with: docker compose down -v)
+      # creates the database "kestra" once, when the volume is empty
       - ./sql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
@@ -23,22 +25,15 @@ services:
     networks:
       - rage-net
 
-  pgadmin:
-    image: dpage/pgadmin4:9
-    container_name: rage-pgadmin
-    environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
-      PGADMIN_CONFIG_SERVER_MODE: "False"
-    ports:
-      - "${PGADMIN_PORT:-8080}:80"
+  # copies the service account key from the host into the volume rage-secrets,
+  # because Kestra starts its task containers through the Docker API, which
+  # cannot mount Windows host paths like C:/... A named volume works on every OS.
+  key-init:
+    image: busybox:1.37
+    command: ["sh", "-c", "cp /host-key.json /secrets/gcp-key.json && chmod 444 /secrets/gcp-key.json"]
     volumes:
-      - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - rage-net
+      - ${GCP_KEY_FILE}:/host-key.json:ro
+      - rage-secrets:/secrets
 
   # one-off jobs, not a server: only starts with "docker compose run --rm pipeline ..."
   pipeline:
@@ -46,21 +41,15 @@ services:
     image: rage-pipeline
     profiles: ["jobs"]
     env_file: .env
-    environment:
-      # inside the network, Postgres is the service "postgres" on its internal port
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
     volumes:
-      - ./data:/app/data
-    depends_on:
-      postgres:
-        condition: service_healthy
+      # the service account key, read-only; the image expects it at this path
+      - ${GCP_KEY_FILE}:/secrets/gcp-key.json:ro
     # default: the daily batch; pass a command to run a single step instead
     command: >
-      sh -c "python -m ingestion.sync_snapshots &&
-             python -m ingestion.load_achievements &&
-             python -m ingestion.load_reviews &&
-             python -m transform.run"
+      sh -c "python -m ingestion.snapshots_to_gcs &&
+             python -m ingestion.reviews_to_gcs &&
+             python -m transform.run &&
+             python -m transform.checks"
     networks:
       - rage-net
 
@@ -74,9 +63,9 @@ services:
     command: server standalone -f /flows --no-tutorials
     environment:
       # ENV_* variables are visible in flows as {{ envs.* }}
-      ENV_POSTGRES_DB: ${POSTGRES_DB}
-      ENV_POSTGRES_USER: ${POSTGRES_USER}
-      ENV_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      ENV_GCP_PROJECT: ${GCP_PROJECT}
+      ENV_GCS_BUCKET: ${GCS_BUCKET}
+      ENV_BQ_DATASET: ${BQ_DATASET}
       KESTRA_CONFIGURATION: |
         datasources:
           postgres:
@@ -97,7 +86,7 @@ services:
             type: local
             local:
               base-path: /app/storage
-          # allow the flow to mount the rage-raw volume into its task containers
+          # allow the flow to mount the rage-secrets volume into its task containers
           tasks:
             scripts:
               docker:
@@ -117,15 +106,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      key-init:
+        condition: service_completed_successfully
     networks:
       - rage-net
 
 volumes:
   pgdata:
   kestra-data:
-  # raw files of the pipeline runs that Kestra starts
-  rage-raw:
-    name: rage-raw
+  # holds only the service account key, copied in by key-init
+  rage-secrets:
+    name: rage-secrets
 
 networks:
   rage-net:

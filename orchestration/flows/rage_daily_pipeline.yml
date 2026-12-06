@@ -1,6 +1,7 @@
-# Daily batch: snapshots -> achievements -> reviews -> transform.
-# Every task runs the rage-pipeline image (build it with: docker compose build pipeline)
-# on the rage-net network, so it reaches Postgres as host "postgres".
+# Daily batch: snapshots -> reviews -> BigQuery transform -> data-quality checks.
+# Every task runs the rage-pipeline image (build it with: docker compose build pipeline).
+# Raw data goes straight from the APIs to GCS; nothing is stored locally.
+# The service account key comes read-only from the volume rage-secrets (see docker-compose.yml).
 # All steps are idempotent, so retries, reruns and backfills are safe.
 id: daily_pipeline
 namespace: rage
@@ -12,79 +13,71 @@ inputs:
     description: Backfill reviews updated since this date (YYYY-MM-DD). Leave empty for the normal incremental load.
 
 tasks:
-  - id: sync_snapshots
+  # snapshots branch -> gs://<bucket>/achievements/
+  - id: snapshots_to_gcs
     type: io.kestra.plugin.docker.cli.Run
     containerImage: rage-pipeline
     pullPolicy: NEVER              # local image, not on a registry
-    networkMode: rage-net
     volumes:
-      - rage-raw:/app/data         # raw files survive the task containers
+      - rage-secrets:/secrets:ro      # the key, copied in by key-init
     env:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: "{{ envs.postgres_db }}"
-      POSTGRES_USER: "{{ envs.postgres_user }}"
-      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
-    commands: [python, -m, ingestion.sync_snapshots]
+      GCP_PROJECT: "{{ envs.gcp_project }}"
+      GCS_BUCKET: "{{ envs.gcs_bucket }}"
+      BQ_DATASET: "{{ envs.bq_dataset }}"
+    commands: [python, -m, ingestion.snapshots_to_gcs]
     retry:
       type: constant
       interval: PT2M
       maxAttempts: 3
 
-  - id: load_achievements
+  # Steam reviews -> gs://<bucket>/reviews/ (incremental)
+  - id: reviews_to_gcs
     type: io.kestra.plugin.docker.cli.Run
     containerImage: rage-pipeline
     pullPolicy: NEVER              # local image, not on a registry
-    networkMode: rage-net
     volumes:
-      - rage-raw:/app/data         # raw files survive the task containers
+      - rage-secrets:/secrets:ro      # the key, copied in by key-init
     env:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: "{{ envs.postgres_db }}"
-      POSTGRES_USER: "{{ envs.postgres_user }}"
-      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
-    commands: [python, -m, ingestion.load_achievements]
-    retry:
-      type: constant
-      interval: PT2M
-      maxAttempts: 3
-
-  - id: load_reviews
-    type: io.kestra.plugin.docker.cli.Run
-    containerImage: rage-pipeline
-    pullPolicy: NEVER              # local image, not on a registry
-    networkMode: rage-net
-    volumes:
-      - rage-raw:/app/data         # raw files survive the task containers
-    env:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: "{{ envs.postgres_db }}"
-      POSTGRES_USER: "{{ envs.postgres_user }}"
-      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+      GCP_PROJECT: "{{ envs.gcp_project }}"
+      GCS_BUCKET: "{{ envs.gcs_bucket }}"
+      BQ_DATASET: "{{ envs.bq_dataset }}"
       REVIEWS_SINCE: "{{ inputs.since ?? '' }}"
-    commands: [python, -m, ingestion.load_reviews]
+    commands: [python, -m, ingestion.reviews_to_gcs]
     retry:
       type: constant
       interval: PT2M
       maxAttempts: 3
     timeout: PT6H                  # a full backfill takes ~3 h because of the Steam rate limit
 
+  # lake -> staging -> boss_rage_ranking in BigQuery
   - id: transform
     type: io.kestra.plugin.docker.cli.Run
     containerImage: rage-pipeline
     pullPolicy: NEVER              # local image, not on a registry
-    networkMode: rage-net
     volumes:
-      - rage-raw:/app/data         # raw files survive the task containers
+      - rage-secrets:/secrets:ro      # the key, copied in by key-init
     env:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: "{{ envs.postgres_db }}"
-      POSTGRES_USER: "{{ envs.postgres_user }}"
-      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+      GCP_PROJECT: "{{ envs.gcp_project }}"
+      GCS_BUCKET: "{{ envs.gcs_bucket }}"
+      BQ_DATASET: "{{ envs.bq_dataset }}"
     commands: [python, -m, transform.run]
+    retry:
+      type: constant
+      interval: PT2M
+      maxAttempts: 3
+
+  # fails the run if a data-quality check fails
+  - id: quality_checks
+    type: io.kestra.plugin.docker.cli.Run
+    containerImage: rage-pipeline
+    pullPolicy: NEVER              # local image, not on a registry
+    volumes:
+      - rage-secrets:/secrets:ro      # the key, copied in by key-init
+    env:
+      GCP_PROJECT: "{{ envs.gcp_project }}"
+      GCS_BUCKET: "{{ envs.gcs_bucket }}"
+      BQ_DATASET: "{{ envs.bq_dataset }}"
+    commands: [python, -m, transform.checks]
     retry:
       type: constant
       interval: PT2M
