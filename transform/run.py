@@ -1,58 +1,63 @@
-"""Run the transformations: load the seed CSVs, then every file in sql/transform/ in order.
+"""Run the transformations in BigQuery: load the seed CSVs, then every file in
+sql/bigquery/ in order.
 
-Everything runs in one transaction, so a failing step leaves the previous
-results untouched. All steps are full rebuilds, so re-running is safe.
+Every step is CREATE OR REPLACE TABLE (a full rebuild from the lake), and each
+statement replaces its table atomically, so re-running is always safe and a
+failing step leaves the previous version of its table in place.
 """
 
 import csv
 import logging
 from pathlib import Path
 
-from ingestion.db import connect
+from google.cloud import bigquery
+
+from ingestion import cloud
 
 ROOT = Path(__file__).parent.parent
 SEEDS = ROOT / "seeds"
-TRANSFORM_SQL = ROOT / "sql" / "transform"
+SQL = ROOT / "sql" / "bigquery"
 
 log = logging.getLogger("transform")
 
+SEED_TABLES = {
+    # table: (csv file, schema, row builder)
+    "seed_boss_alias": (
+        "boss_aliases.csv",
+        [bigquery.SchemaField("boss_key", "STRING"), bigquery.SchemaField("alias", "STRING"),
+         bigquery.SchemaField("note", "STRING")],
+        lambda r: {"boss_key": r["boss_key"], "alias": r["alias"].lower(), "note": r["note"] or None},
+    ),
+    "seed_achievement_boss": (
+        "achievement_boss_map.csv",
+        [bigquery.SchemaField("achievement_code", "STRING"), bigquery.SchemaField("display_name", "STRING"),
+         bigquery.SchemaField("is_boss", "BOOL"), bigquery.SchemaField("boss_key", "STRING"),
+         bigquery.SchemaField("main_path_order", "INT64")],
+        lambda r: {"achievement_code": r["achievement_code"], "display_name": r["display_name"],
+                   "is_boss": r["is_boss"] == "true", "boss_key": r["boss_key"] or None,
+                   "main_path_order": int(r["main_path_order"]) if r["main_path_order"] else None},
+    ),
+}
 
-def read_csv(name):
-    with open(SEEDS / name, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
 
-
-def load_seeds(conn):
-    aliases = read_csv("boss_aliases.csv")
-    achievements = read_csv("achievement_boss_map.csv")
-
-    conn.execute("TRUNCATE staging.boss_alias, staging.achievement_boss")
-    with conn.cursor() as cur:
-        cur.executemany(
-            "INSERT INTO staging.boss_alias (boss_key, alias, note) VALUES (%s, %s, %s)",
-            [(a["boss_key"], a["alias"].lower(), a["note"] or None) for a in aliases],
-        )
-        cur.executemany(
-            """INSERT INTO staging.achievement_boss
-               (achievement_code, display_name, is_boss, boss_key, main_path_order)
-               VALUES (%s, %s, %s, %s, %s)""",
-            [(a["achievement_code"], a["display_name"], a["is_boss"] == "true",
-              a["boss_key"] or None, int(a["main_path_order"]) if a["main_path_order"] else None)
-             for a in achievements],
-        )
-    log.info("seeds: %d aliases, %d achievements", len(aliases), len(achievements))
+def load_seeds(client):
+    for table, (file, schema, build) in SEED_TABLES.items():
+        with open(SEEDS / file, newline="", encoding="utf-8") as f:
+            rows = [build(r) for r in csv.DictReader(f)]
+        config = bigquery.LoadJobConfig(schema=schema, write_disposition="WRITE_TRUNCATE")
+        client.load_table_from_json(rows, f"{cloud.PROJECT}.{cloud.DATASET}.{table}",
+                                    job_config=config).result()
+        log.info("%s: %d rows", table, len(rows))
 
 
 def main():
-    with connect() as conn:
-        load_seeds(conn)
-        for sql_file in sorted(TRANSFORM_SQL.glob("*.sql")):
-            # a file may hold several statements (TRUNCATE + INSERT): log the rows of the last one
-            cur = conn.execute(sql_file.read_text(encoding="utf-8"))
-            rows = cur.rowcount
-            while cur.nextset():
-                rows = cur.rowcount
-            log.info("%s: %d rows", sql_file.name, rows)
+    client = cloud.bq()
+    load_seeds(client)
+    for sql_file in sorted(SQL.glob("*.sql")):
+        cloud.query(client, sql_file.read_text(encoding="utf-8"))
+        table = sql_file.stem.split("_", 1)[1]
+        rows = client.get_table(f"{cloud.PROJECT}.{cloud.DATASET}.{table}").num_rows
+        log.info("%s: %d rows", sql_file.name, rows)
 
 
 if __name__ == "__main__":
