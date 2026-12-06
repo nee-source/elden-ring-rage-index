@@ -1,20 +1,13 @@
 # Elden Ring Boss Rage-Quit Index
 
-> DENG HS26 — End-to-End Batch Data Pipeline · Team XX · Status: **Milestone 2 (midterm, Architecture v0.2)**
-
-> [!IMPORTANT]
-> **Midterm reviewers:** Valve retired the Steam reviews endpoint we used (`store.steampowered.com/appreviews`) on **2026-10-22**, the day of our submission. It now redirects to the Steam homepage, so our original submission failed at the Kestra task `load_reviews` (`JSONDecodeError: Expecting value`).
-> - On 2026-10-28 we moved the tag **`v0.2-midterm`** to a version with the fix: the new endpoint `IUserReviewsService/GetAppReviews`. The tables and SQL are unchanged. The instructor has been informed.
-> - The original submission is kept as tag **`v0.2-midterm-submitted`** (commit `415f193`).
-> - If you cloned before 2026-10-28, update the tag with `git fetch --tags --force` and then `git checkout v0.2-midterm`.
-> - Background: [docs/dataset.md](docs/dataset.md).
+> DENG HS26 — End-to-End Batch Data Pipeline · Team 14 · Status: **Milestone 3 (final, Architecture v1.0)**
 
 Which Elden Ring boss makes players give up? This project combines two public Steam sources:
 
 - **What players do:** the global achievement unlock rate for each boss
 - **What players say:** Steam reviews that mention a boss
 
-Together they give each boss a *Rage-Quit Index*.
+Together they give each boss a *Rage-Quit Index*, published as one BigQuery table: `boss_rage_ranking`.
 
 ## Use case
 
@@ -28,8 +21,8 @@ Together they give each boss a *Rage-Quit Index*.
 
 | Source | What | Access | Load pattern |
 |---|---|---|---|
-| Steam reviews API | ~832k user reviews: text, thumbs up/down, playtime at review | public JSON, no key, cursor pagination | historical backfill, then daily incremental |
-| Steam global achievement % | unlock rate for 42 achievements, 30 of them boss kills | public JSON, no key | daily snapshot (the API only returns the current value) |
+| Steam reviews API | ~573k English user reviews: text, thumbs up/down, playtime at review | public JSON, no key, cursor pagination | historical backfill, then daily incremental (high-water mark) |
+| Steam global achievement % | unlock rate for 42 achievements, 30 of them boss kills | public JSON, no key | daily snapshot on GitHub Actions (the API only returns the current value) |
 
 Plus two small hand-made seed tables in `seeds/`, versioned in git:
 - `achievement_boss_map.csv`: achievement code → boss
@@ -37,42 +30,50 @@ Plus two small hand-made seed tables in `seeds/`, versioned in git:
 
 Details (schema, volume, quality risks): [docs/dataset.md](docs/dataset.md)
 
-## Architecture v0.2
+## Architecture v1.0
 
 ```mermaid
 flowchart LR
     A[Steam achievement %] --> GA[GitHub Actions<br/>daily snapshot]
     GA --> SB[(snapshots branch)]
-    R[Steam reviews API] --> P
-    SB --> P[rage-pipeline image:<br/>sync · load achievements ·<br/>load reviews · transform]
-    K{{Kestra: daily 14:00,<br/>retries, reruns, backfill}} -.runs.-> P
-    P --> RAW[(PostgreSQL raw)] --> STG[(staging)] --> MART[(mart)]
-    SEED[seeds/*.csv] --> P
-    MART --> U[Guide writer:<br/>SQL / pgAdmin]
+    R[Steam reviews API]
+    K{{Kestra in Docker Compose<br/>daily 14:00, retries,<br/>reruns, backfill}} -.runs.-> P
+    subgraph P[rage-pipeline image, one container per task]
+        S1[snapshots_to_gcs] --> S2[reviews_to_gcs] --> S3[transform] --> S4[quality_checks]
+    end
+    SB -->|HTTPS| S1
+    R --> S2
+    S1 & S2 -->|from memory, no local files| GCS[(GCS lake<br/>rage-index-rage-lake)]
+    GCS -->|external tables| BQ[(BigQuery rage_index:<br/>staging → marts →<br/>boss_rage_ranking)]
+    S3 & S4 --> BQ
+    SEED[seeds/*.csv] --> S3
+    TF[Terraform] -.creates.-> GCS & BQ
+    BQ --> U[Guide writer:<br/>BigQuery console / SQL]
 ```
 
-Everything except the GitHub Actions snapshot runs locally in Docker Compose on the network `rage-net`: PostgreSQL, pgAdmin, Kestra and the pipeline image. For the final milestone, the raw landing moves to **Google Cloud Storage** and the curated layer to **BigQuery**, both provisioned with Terraform.
+- Terraform creates the bucket, the dataset, the two external tables over the lake and the run log.
+- The ingestion modules stream every API response straight from memory to GCS. Nothing is stored locally before the upload.
+- BigQuery reads the lake through external tables. SQL in [`sql/bigquery/`](sql/bigquery/) builds partitioned and clustered staging and mart tables, and [`sql/checks/`](sql/checks/) checks them.
+- Kestra (locally in Docker Compose) runs the four steps every day.
 
-- Full description, the grain of every table, failure handling, and changes since v0.1: [docs/architecture-v0.2.md](docs/architecture-v0.2.md)
-- Pitch version: [docs/architecture-v0.1.md](docs/architecture-v0.1.md)
-- Why these sources: [docs/adr/0001-data-source-selection.md](docs/adr/0001-data-source-selection.md)
+Full description, the grain of every table, partitioning, failure handling, and how the design evolved from v0.1 and v0.2: **[docs/architecture-v1.0.md](docs/architecture-v1.0.md)**. Earlier versions: [v0.2 (midterm, local PostgreSQL)](docs/architecture-v0.2.md), [v0.1 (pitch)](docs/architecture-v0.1.md).
 
 ## Repository structure
 
 ```
 .
-├── docs/                 # dataset, use case, architecture, plan, ADRs
-├── seeds/                # hand-maintained mapping tables
-├── ingestion/            # one module per source + snapshot sync
-├── sql/                  # init/ schemas, staging/ and transform/ SQL
-├── transform/            # runs seeds + sql/transform/ in one transaction
+├── docs/                 # dataset, use case, architecture v0.1 / v0.2 / v1.0, plan, ADRs
+├── infra/terraform/      # GCS bucket, BigQuery dataset, external tables, run log
+├── ingestion/            # snapshots_to_gcs, reviews_to_gcs, snapshot_achievements (GitHub Actions)
+├── sql/bigquery/         # staging + mart SQL, run in file order
+├── sql/checks/           # data-quality checks (each returns a failure count)
+├── sql/init/             # creates Kestra's own database in Postgres
+├── transform/            # run.py (seeds + sql/bigquery), checks.py (sql/checks)
 ├── orchestration/flows/  # Kestra flow (daily pipeline)
-├── infra/terraform/      # GCS bucket + BigQuery dataset      (Milestone 3)
-├── pgadmin/              # pgAdmin server registration
-├── Dockerfile            # pipeline image (ingestion + transform)
-├── docker-compose.yml    # PostgreSQL + pgAdmin + Kestra + pipeline on network rage-net
+├── seeds/                # hand-maintained mapping tables
+├── Dockerfile            # pipeline image
+├── docker-compose.yml    # Kestra + its Postgres + the pipeline image on network rage-net
 ├── .github/workflows/    # daily achievement snapshot
-├── data/                 # local data, never committed
 └── .env.example          # environment variables (no real secrets)
 ```
 
@@ -81,201 +82,186 @@ Everything except the GitHub Actions snapshot runs locally in Docker Compose on 
 | Milestone | Date | Status |
 |---|---|---|
 | 1. Pitch, Architecture v0.1 | 01.10.2026 | done |
-| 2. Midterm: local pipeline (Docker, PostgreSQL, orchestration) | repo 22.10.2026, defence 29.10.2026 | submitted: tag `v0.2-midterm` |
-| 3. Final: cloud pipeline (Terraform, GCS, BigQuery, modeling, DQ) | repo 10.12.2026, defence 17.12.2026 | planned |
+| 2. Midterm: local pipeline (Docker, PostgreSQL, Kestra) | 22.10.2026 | done: tag `v0.2-midterm` |
+| 3. Final: cloud pipeline (Terraform, GCS, BigQuery, modeling, DQ) | 10.12.2026 | this version: tag `v1.0-final` |
 
 Plan and backlog: [docs/project-plan.md](docs/project-plan.md)
 
 ## Setup and run
 
-You only need **Docker Desktop** (or Docker Engine + Compose v2). No API key and no local Python are needed. Running single steps on your machine without Kestra is optional (see [Run single steps](#run-single-steps-without-kestra)).
+You need:
+- **Docker Desktop** (or Docker Engine + Compose v2)
+- **Terraform** ≥ 1.6 (`winget install Hashicorp.Terraform`, `brew install terraform`, or [download](https://developer.hashicorp.com/terraform/install))
+- A **Google Cloud project with billing enabled**. The pipeline costs a few cents (one full scan of ~600 MB of JSON per run).
 
-### 1. Configure
+No Steam API key and no local Python are needed.
+
+### 1. Google Cloud project and service account (once, in the browser)
+
+1. In the [Cloud Console](https://console.cloud.google.com), create a project (or pick one) and note its **Project ID**. Make sure billing is linked.
+2. Under **APIs & Services → Library**, enable the **BigQuery API** and the **Cloud Storage API**.
+3. Under **IAM & Admin → Service Accounts → Create service account**, create e.g. `rage-pipeline` with the roles **Storage Admin**, **BigQuery Admin** and **BigQuery Job User**.
+4. Open the account, go to **Keys → Add key → Create new key → JSON**. Save the downloaded file **outside this repository**, e.g. `C:/Users/you/.gcp/rage-sa.json` or `~/.gcp/rage-sa.json`. Never commit it.
+
+### 2. Configure
 
 ```bash
 git clone https://github.com/nee-source/elden-ring-rage-index.git
 cd elden-ring-rage-index
-cp .env.example .env        # local dev values; never commit .env
+git checkout v1.0-final
+cp .env.example .env
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
 ```
 
-If port 5432, 8080 or 8090 is already in use on your machine, change `POSTGRES_PORT`, `PGADMIN_PORT` or `KESTRA_PORT` in `.env`.
+Fill in both files (both are gitignored):
 
-### 2. Start the stack and build the pipeline image
+| File | Set |
+|---|---|
+| `infra/terraform/terraform.tfvars` | `project_id`, `credentials_file` (full path to the key, forward slashes) |
+| `.env` | `GCP_PROJECT` (your project id), `GCS_BUCKET` = `<project id>-rage-lake`, `GCP_KEY_FILE` (same key path) |
+
+If port 5432 or 8090 is already in use on your machine, change `POSTGRES_PORT` or `KESTRA_PORT` in `.env`.
+
+### 3. Create the cloud resources with Terraform
 
 ```bash
-docker compose up -d                 # postgres, pgadmin, kestra on network rage-net
+cd infra/terraform
+terraform init
+terraform apply          # type "yes"; creates 5 resources
+cd ../..
+```
+
+This creates, in `europe-west6` (Zurich):
+
+| Resource | Name |
+|---|---|
+| GCS bucket (the lake) | `<project id>-rage-lake` |
+| BigQuery dataset | `rage_index` |
+| External table over `gs://…/reviews/*` | `rage_index.ext_reviews` |
+| External table over `gs://…/achievements/*` | `rage_index.ext_achievement_snapshots` |
+| Run log | `rage_index.ingestion_runs` |
+
+`terraform output` prints the bucket name. All other tables are created by the pipeline.
+
+### 4. Start Kestra and build the pipeline image
+
+```bash
+docker compose up -d                 # postgres (Kestra's state), key-init, kestra
 docker compose build pipeline        # the image Kestra runs for every task
-docker compose ps                    # rage-postgres "healthy", rage-pgadmin and rage-kestra "Up"
+docker compose ps                    # rage-postgres "healthy", rage-kestra "Up"
 ```
 
-On first start, Postgres runs [`sql/init/`](sql/init/). This creates:
-- the schemas `raw`, `staging` and `mart` with their tables,
-- the run log `raw.ingestion_runs`,
-- a separate database `kestra` for Kestra's own state.
+`key-init` copies your key file into the Docker volume `rage-secrets` and exits. The task containers read the key from there, because Kestra starts them through the Docker API, which can't mount Windows paths. Kestra needs about 30 s before its UI answers.
 
-Kestra needs about 30 s before its UI answers.
-
-**Verify:**
-
-```bash
-docker compose exec postgres psql -U rage -d rage_index -c "\dn" -c "\dt raw.*" -c "\dt staging.*" -c "\dt mart.*"
-```
-
-This should list the schemas `raw`, `staging` and `mart` and these tables:
-- `raw`: `achievement_snapshots`, `ingestion_runs`, `reviews`
-- `staging`: `achievement_boss`, `achievement_snapshot`, `boss_alias`, `review_boss_mention`, `reviews`
-- `mart`: `boss_mentions_daily`
-
-### 3. Run the pipeline in Kestra
+### 5. Run the pipeline in Kestra
 
 1. Open http://localhost:8090 and log in with `KESTRA_USER` / `KESTRA_PASSWORD` from `.env`.
-2. Go to **Flows → rage → daily_pipeline**. The flow is loaded from [`orchestration/flows/rage_daily_pipeline.yml`](orchestration/flows/rage_daily_pipeline.yml).
-3. Click **Execute**. For a quick first run, set **since** to a date about 7 days ago (e.g. `2026-10-14`). That loads a few hundred reviews in about 1 minute.
-
-   If you leave `since` empty on an empty database, the first run is the **full backfill**: ~573k reviews, about 3 hours because of Steam's rate limit.
-4. Wait until all four tasks are green:
+2. Go to **Flows → rage → daily_pipeline** and click **Execute**.
+   - For a quick first run (~2 min), set **since** to a date about 7 days ago, e.g. `2026-12-03`. That loads a few hundred reviews.
+   - If you leave `since` empty on an empty lake, the first run is the **full backfill**: ~573k reviews in about 3 hours, because of Steam's rate limit.
+3. Wait until all four tasks are green:
 
 | Task | What it does |
 |---|---|
-| `sync_snapshots` | downloads the daily achievement files from the `snapshots` branch |
-| `load_achievements` | files → `raw.achievement_snapshots` → `staging.achievement_snapshot` |
-| `load_reviews` | Steam reviews → raw files + `raw.reviews` → `staging.reviews` (incremental, high-water mark) |
-| `transform` | seeds + boss matching → `staging.review_boss_mention` → `mart.boss_mentions_daily` |
+| `snapshots_to_gcs` | streams the daily achievement files from the `snapshots` branch to `gs://<bucket>/achievements/<date>.json` |
+| `reviews_to_gcs` | Steam reviews → `gs://<bucket>/reviews/<date>/run_<id>/page_NNNNN.jsonl` (incremental, high-water mark) |
+| `transform` | loads the seeds, then runs [`sql/bigquery/`](sql/bigquery/) in order: staging → marts → `boss_rage_ranking` |
+| `quality_checks` | runs [`sql/checks/`](sql/checks/); the task fails if any check fails |
 
-Each task runs the `rage-pipeline` image as its own container on `rage-net`. Raw files are kept in the Docker volume `rage-raw`.
+### 6. Verify
 
-**Verify:**
+Run these in the BigQuery console (replace `your-project`), or with `bq query --use_legacy_sql=false "…"`:
 
-One command per line, so they work in bash and in PowerShell:
+```sql
+-- 1. the data product
+SELECT rank, display_name, rage_index, dropoff_pct, negative_lift, mentions_total, median_playtime_h
+FROM `your-project.rage_index.boss_rage_ranking` ORDER BY rank LIMIT 10;
 
-```bash
-docker compose exec postgres psql -U rage -d rage_index -c "SELECT snapshot_date, count(*) FROM staging.achievement_snapshot GROUP BY 1 ORDER BY 1"
-docker compose exec postgres psql -U rage -d rage_index -c "SELECT run_id, status, rows_loaded, note FROM raw.ingestion_runs ORDER BY run_id DESC LIMIT 3"
-docker compose exec postgres psql -U rage -d rage_index -c "SELECT (SELECT count(*) FROM raw.reviews) AS raw_reviews, (SELECT count(*) FROM staging.reviews) AS staging_reviews"
-docker compose exec postgres psql -U rage -d rage_index -c "SELECT boss_key, sum(mentions) AS mentions, sum(negative_mentions) AS negative FROM mart.boss_mentions_daily GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
+-- 2. the run log: one row per ingestion run
+SELECT run_id, source, status, files_written, rows_fetched, gcs_prefix
+FROM `your-project.rage_index.ingestion_runs` ORDER BY started_at DESC LIMIT 5;
+
+-- 3. lake vs staging: staging has one row per review, the lake may hold a review several times
+SELECT (SELECT COUNT(*) FROM `your-project.rage_index.ext_reviews`) AS lake_rows,
+       (SELECT COUNT(*) FROM `your-project.rage_index.stg_reviews`) AS staging_reviews;
+
+-- 4. one snapshot per day with 42 achievements each
+SELECT snapshot_date, COUNT(*) AS achievements
+FROM `your-project.rage_index.stg_achievement_snapshot` GROUP BY 1 ORDER BY 1 DESC LIMIT 5;
 ```
 
 You should see:
-1. One row per snapshot day, each with 42 achievements. The snapshots start on 2026-10-08.
-2. The latest run with `success`.
-3. Nearly the same number of rows in raw and staging. Staging can be a few rows smaller: Steam sometimes returns non-English reviews, and staging drops them.
-4. The top 10 bosses by mentions.
+1. Up to 32 bosses with a rank. Bosses with too few mentions and no drop-off have no index (see [the definition](docs/architecture-v1.0.md#the-rage-quit-index)).
+2. The latest `reviews` run with `success`, and one `achievements` run per execution.
+3. `staging_reviews` ≤ `lake_rows`.
+4. 42 achievements for every snapshot day since 2026-10-08 (2026-12-02 is missing, see [Known limitations](#known-limitations)).
 
-Execute the flow again without `since`: `load_reviews` now loads (almost) 0 reviews, and all counts stay the same. That is the incremental load and idempotency check.
+In the bucket (Cloud Console → Cloud Storage) you see `achievements/` with one file per day and `reviews/<date>/run_<id>/` with one file per page.
 
-### 4. Schedule, retries, reruns and backfills
+**Idempotency check:** execute the flow again without `since`. `reviews_to_gcs` fetches 1–2 pages, and all table counts stay the same apart from reviews written in the meantime.
 
-- **Schedule:** the trigger `daily` runs the flow every day at 14:00 Europe/Zurich. The GitHub Actions snapshot is scheduled for 05:17 UTC, but GitHub often starts it hours late (09:30–11:10 UTC in our runs), so 14:00 leaves room. The trigger only fires while the stack is running.
-- **Retries:** every task retries up to 3 times, 2 minutes apart. `load_reviews` has a 6 h timeout for the full backfill. Steam's rate limit is handled inside the loader (it waits 60 s on HTTP 429).
-- **Reruns:** all steps are idempotent: upserts on natural keys, and full rebuilds in the transform. So a failed execution can be restarted from the failed task (**Executions → Restart**), or the whole flow can be run again.
+### 7. Schedule, retries, reruns and backfills
+
+- **Schedule:** the trigger `daily` runs the flow every day at 14:00 Europe/Zurich, while the stack is up. The GitHub Actions snapshot is scheduled for 05:17 UTC, but GitHub often starts it hours late, so 14:00 leaves room.
+- **Retries:** every task retries up to 3 times, 2 minutes apart. `reviews_to_gcs` has a 6 h timeout for the full backfill. Steam's rate limit is handled inside the loader (it waits 60 s on HTTP 429).
+- **Reruns:** every step is idempotent:
+  - Snapshot files have one fixed object name per day and are overwritten.
+  - Review pages are new objects per run. `stg_reviews` keeps only the newest version of each review, so overlapping runs never create duplicates (check `02_reviews_unique`).
+  - The transform rebuilds every table with `CREATE OR REPLACE TABLE`.
+  
+  So a failed execution can be restarted from the failed task (**Executions → Restart**), or the whole flow can be run again.
 - **Backfill:**
-  - **Reviews:** set the input `since` to a date. Everything updated since then is loaded again and upserted.
-  - **Missed schedule dates:** use **Triggers → daily → Backfill**. Each run is incremental, so a backfilled date simply catches up.
-  - **Achievement history** cannot be backfilled: Steam only returns today's values. That's why the snapshot runs on GitHub Actions and not on a laptop.
+  - **Reviews:** set the input `since`. Everything updated since then is fetched again.
+  - **Missed schedule dates:** **Triggers → daily → Backfill**. Each run is incremental and catches up.
+  - **Achievement history** can't be backfilled: Steam only returns today's values. That's why the snapshot runs on GitHub Actions and not on a laptop.
+- **Failure handling:** a run that crashes is logged as `failed` in `ingestion_runs` and does not move the high-water mark, so the next run fetches the same range again. A failed data-quality check fails the Kestra execution.
 
-**Edit a flow:** change the file in `orchestration/flows/`, then run `docker compose restart kestra`. Flows are loaded at startup.
-
-**Reset:**
-- `docker compose down` stops everything and keeps the data.
-- `docker compose down -v` also deletes the database, Kestra's state and the raw files. The init scripts only run on an empty database, so use `-v` after changing them.
-
-**Database from before 2026-10-21?** Kestra needs its own database. Create it once:
-```bash
-docker compose exec postgres psql -U rage -d rage_index -c "CREATE DATABASE kestra"
-```
-
-For pgAdmin, open http://localhost:8080. The server "rage-index (local)" is already registered; the password is `POSTGRES_PASSWORD` from `.env`.
+**Edit a flow:** change the file in `orchestration/flows/`, then run `docker compose restart kestra`.
 
 ### Run single steps without Kestra
 
-The same steps run with `docker compose run` (Docker only) or with local Python (3.11+, for development).
+```bash
+docker compose run --rm pipeline                                               # all four steps in order
+docker compose run --rm pipeline python -m ingestion.reviews_to_gcs --max-pages 3   # quick test, does not move the mark
+docker compose run --rm pipeline python -m ingestion.reviews_to_gcs --since 2026-12-01
+docker compose run --rm pipeline python -m transform.run
+docker compose run --rm pipeline python -m transform.checks
+```
+
+### Tear down
 
 ```bash
-# in the pipeline container (uses ./data for raw files)
-docker compose run --rm pipeline                                              # all four steps in order
-docker compose run --rm pipeline python -m ingestion.load_reviews --resume    # or any single step
-
-# or locally
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python -m ingestion.sync_snapshots      # snapshots branch -> data/raw/achievements/<date>/
-python -m ingestion.load_achievements   # files -> raw.achievement_snapshots -> staging.achievement_snapshot
-python -m ingestion.load_reviews        # reviews -> raw.reviews -> staging.reviews
-python -m transform.run                 # seeds + sql/transform/*.sql in one transaction
+docker compose down -v                       # stops Kestra, deletes its state and the rage-secrets volume
+cd infra/terraform && terraform destroy      # deletes the bucket (with its files) and the dataset (with its tables)
 ```
 
-**`sync_snapshots`** downloads the `snapshots` branch as a tar.gz over HTTPS. The repo is public, so it needs no git and no login.
+## Daily achievement snapshots (GitHub Actions)
 
-**`load_achievements`** upserts every file. Running it again changes nothing.
+Steam only provides the *current* achievement percentages, so a missed day can never be recovered. This one job therefore doesn't depend on anyone's laptop. It runs every day on GitHub Actions ([`.github/workflows/snapshot-achievements.yml`](.github/workflows/snapshot-achievements.yml)) and commits the result to the **`snapshots`** branch as `achievements/<YYYY-MM-DD>/achievements.json`. The repo is public, so `snapshots_to_gcs` downloads that branch over HTTPS with no login.
 
-**`load_reviews` options:**
-
-```bash
-python -m ingestion.load_reviews --max-pages 3          # quick test (~2 s); doesn't move the high-water mark
-python -m ingestion.load_reviews --since 2026-10-01     # backfill everything updated since a date
-python -m ingestion.load_reviews                        # incremental (the first successful run is a full backfill)
-python -m ingestion.load_reviews --resume               # continue the last failed or killed run at its saved cursor
-```
-
-How the review loader works:
-- It pages through the reviews, newest-updated first, and stops once a whole page is older than the high-water mark.
-- It saves every page to `data/raw/reviews/<date>/run_<id>/` and upserts it into `raw.reviews`. Then `sql/staging/reviews.sql` updates `staging.reviews`.
-- Every run is logged in `raw.ingestion_runs`, along with the cursor of its last finished page.
-  - Only a successful run moves the high-water mark.
-  - A failed or killed run can be continued with `--resume`.
-- **Rate limits:** Steam returns HTTP 429 after roughly 150 fast requests and unblocks after a few minutes. The loader waits 60 s and tries again, up to 10 times, and pauses 1 s between pages.
-- **Full backfill:** about 573k English reviews in roughly 5,700 pages. Our run took 3 h 14 min because of the rate limit, and the raw files take 580 MB.
-- **Daily incremental run:** 1–2 pages.
-
-**`transform.run`** does two things:
-1. It loads the two seed CSVs into `staging.boss_alias` and `staging.achievement_boss`.
-2. It runs every file in [`sql/transform/`](sql/transform/) in order:
-   - `01_review_boss_mention.sql` matches each review against the boss aliases on whole words, case-insensitive. It writes one row per review × boss mentioned.
-   - `02_boss_mentions_daily.sql` aggregates the matches into `mart.boss_mentions_daily`: one row per review date × boss, with mentions, negative mentions and median playtime in hours.
-
-Everything runs in one transaction, and both steps are full rebuilds, so running it again is safe. On the full data it takes about 15 s.
-
-### Daily achievement snapshots (already running)
-
-Steam only provides the *current* achievement percentages, so a missed day can never be recovered. That's why this one job doesn't depend on anyone's laptop being on. It runs every day on GitHub Actions ([`.github/workflows/snapshot-achievements.yml`](.github/workflows/snapshot-achievements.yml)) and commits the result to the **`snapshots`** branch:
-
-```
-snapshots branch:  achievements/<YYYY-MM-DD>/achievements.json
-```
-
-Run the same script locally (Python 3.11+, standard library only):
-
-```bash
-python ingestion/snapshot_achievements.py              # writes data/raw/achievements/<today>/achievements.json
-python ingestion/snapshot_achievements.py --data-dir /tmp/raw
-```
-
-**Verify:**
-- The *Actions* tab shows a green "achievement snapshot" run for each day.
-- The `snapshots` branch contains one folder per day.
-- Each file holds 42 achievements.
-- Running the script again on the same day overwrites that day's file instead of adding a second one.
-
-## Known limitations (v0.2)
+## Known limitations
 
 - **No history from the source:** Steam only provides today's achievement percentages. Our history starts on 2026-10-08 and can't be backfilled.
-- **Schedule needs a running stack:** Kestra's daily trigger only fires while Docker Compose is up. Missed days can be caught up with a trigger backfill. The achievement snapshot doesn't depend on this, because it runs on GitHub Actions.
+- **GitHub Actions is unreliable on timing:** scheduled runs start up to 18 h late. One day (2026-12-02) has no snapshot: the run for 01.12 started at 23:56 UTC and none ran for 02.12. Late snapshots are picked up by the next daily Kestra run. The freshness check tolerates a 2-day gap.
+- **Orchestrator runs locally:** Kestra runs in Docker Compose on a laptop, so the daily trigger only fires while the stack is up. Missed days are caught up with a trigger backfill. The achievement snapshot doesn't depend on this, because it runs on GitHub Actions.
 - **Full backfill is slow:** ~3 h because of Steam's undocumented rate limit. For a quick check, use the `since` input.
+- **Full rebuild per run:** the transform reads the whole lake every day (~600 MB, a few cents). Fine at this size; an incremental `MERGE` would be the next step if the lake grew a lot.
+- **Lake grows with every backfill:** a full backfill adds another ~600 MB of review pages. Staging deduplicates, but old pages are not deleted. A bucket lifecycle rule could remove them.
 - **English only:** we only analyse English reviews.
-- **Name matching:** boss mentions are found by matching names and nicknames from our seed table. Expect some false positives (e.g. the spell *Meteorite of Astel*) and misses. Precision is being measured on a labelled sample.
-- **External API changes:** Valve retired the old Steam reviews endpoint on 2026-10-22, right after our midterm submission. The tag `v0.2-midterm` still calls it, so `load_reviews` fails there; `main` uses the new `IUserReviewsService/GetAppReviews`. See [docs/dataset.md](docs/dataset.md).
-- **Deleted reviews** stay in our tables until a full reload. Incremental loads can't see deletions.
+- **Name matching:** boss mentions are found by matching names and nicknames from our seed table. Expect some false positives (e.g. the spell *Meteorite of Astel*) and misses. Ambiguous aliases ("godfrey", "mohg") count for one boss only. Precision was not measured on a labelled sample.
 - **Not true churn:** achievement % is a share of *all owners*, including people who never really played. Drop-offs compare bosses to each other; they don't measure how many players quit overall.
-- **Not built yet:** the funnel table and the data product `boss_rage_ranking`. Both are planned for the final milestone.
-- **Local secrets:** Kestra passes the Postgres password to the task containers as an environment variable from `.env`. That's fine for local development; the cloud version will use a secret manager.
+- **Deleted reviews** stay in the lake and in staging. Incremental loads can't see deletions.
+- **Key handling:** the service account key is a JSON file on the developer's machine, copied into a local Docker volume. It has broad roles (Admin) for simplicity. In production we would use workload identity or a secret manager and narrower roles.
+- **External API changes:** Valve retired the old Steam reviews endpoint on 2026-10-22. The loader now fails with a clear message if Steam answers with HTML instead of JSON. See [docs/dataset.md](docs/dataset.md).
 
 ## Team
+
+Team 14: Elena Arganova and Leonardo Cesconi.
 
 | | Main responsibility |
 |---|---|
 | Student A | review ingestion (pagination, incremental loads), boss matching, orchestration |
-| Student B | achievement snapshots, PostgreSQL + Docker, Terraform + BigQuery |
+| Student B | achievement snapshots, Docker, Terraform + BigQuery |
 
 We build the transformations and the rage index together. We both review each other's work and can explain the whole pipeline.
 
