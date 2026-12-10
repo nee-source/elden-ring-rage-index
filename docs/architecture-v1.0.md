@@ -107,7 +107,24 @@ Defined in [`06_boss_rage_ranking.sql`](../sql/bigquery/06_boss_rage_ranking.sql
 - Each signal becomes a percentile rank from 0 to 1 among the bosses that have it. `rage_index` is the average of the available scores.
 - `signals_used` says whether the index rests on 1 or 2 signals. Optional bosses only have the review signal.
 - **Why percentile ranks:** the two signals have different units and scales. Ranks make them comparable without arbitrary weights, and a single outlier (Malenia's 5,000+ mentions) can't dominate.
-- **Why lift and not counts:** Malenia is mentioned by far the most, but has a below-average share of negative reviews. Counts would measure popularity, not rage.
+- **Why lift and not counts:** Malenia is mentioned by far the most (5,237 times), but her lift is only 1.07, the lowest of all ranked bosses. Counts would measure popularity, not rage.
+- **Every lift is above 1:** reviews that mention any boss are more negative than the average review (6.0 % negative overall). So the lift ranks bosses against each other; a lift of 1.5 does not mean a boss is "liked".
+- **One or two signals:** optional bosses only have the review signal, so a single extreme lift can put them on top (Loretta: lift 5.96 from 64 mentions). Filter on `is_main_path` or `signals_used = 2` to compare like with like.
+
+### Result on the full data (2026-12-06)
+
+| Rank | Boss | rage_index | Signals | dropoff_pct | negative_lift | Mentions | Median playtime (h) |
+|---|---|---|---|---|---|---|---|
+| 1 | Royal Knight Loretta | 1.000 | 1 | – | 5.96 | 64 | 97.9 |
+| 2 | Valiant Gargoyles | 0.947 | 1 | – | 3.66 | 245 | 104.8 |
+| 3 | Astel | 0.895 | 1 | – | 3.47 | 225 | 120.5 |
+| 3 | Morgott | 0.895 | 2 | 23.7 | 2.92 | 471 | 123.8 |
+| 5 | Commander Niall | 0.842 | 1 | – | 3.05 | 125 | 81.9 |
+| 6 | Fire Giant | 0.768 | 2 | 9.3 | 2.91 | 1,123 | 88.1 |
+
+- **On the main path, Morgott is the wall:** 23.7 % of the players who beat the boss before him never beat him.
+- 20 of 32 bosses get an index. The other 12 have no main-path drop-off and fewer than 30 mentions.
+- The numbers come from 579,285 English reviews and 59 snapshot days. 13,586 of the reviews mention a boss, for 17,928 mentions in total.
 
 ## Data-quality checks
 
@@ -131,6 +148,7 @@ Defined in [`06_boss_rage_ranking.sql`](../sql/bigquery/06_boss_rage_ranking.sql
 | Task fails | Kestra retries it up to 3 times, 2 minutes apart, then the execution is `FAILED` and can be restarted from the failed task |
 | Ingestion run crashes | Logged as `failed` in `ingestion_runs`. The high-water mark doesn't move, so the next run fetches the same range again. The pages already uploaded stay in the lake and are deduplicated in staging |
 | Data-quality check fails | `quality_checks` fails and the execution is red. The tables of that run are already replaced, so the failure must be looked at before the ranking is used |
+| Kestra was down for days | The schedule catches up missed days. `concurrency.limit: 1` queues the runs, so two runs never fetch the same reviews in parallel |
 | Rerun of any step | Safe: snapshot objects are overwritten, review pages are deduplicated, every table is rebuilt with `CREATE OR REPLACE` |
 | Backfill reviews | Kestra input `since` (or `--since`) |
 | Missed schedule days | Kestra trigger backfill. Each run is incremental and catches up |

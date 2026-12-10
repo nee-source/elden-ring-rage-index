@@ -20,7 +20,7 @@ provider "google" {
 
 # Lake: untouched API responses, one object per page / snapshot file.
 resource "google_storage_bucket" "lake" {
-  name                        = "${var.project_id}-rage-lake"
+  name                        = coalesce(var.bucket_name, "${var.project_id}-rage-lake")
   location                    = var.region
   uniform_bucket_level_access = true
   # lets `terraform destroy` remove the bucket even when it still holds files

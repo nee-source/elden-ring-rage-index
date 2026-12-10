@@ -1,3 +1,5 @@
 # copy to terraform.tfvars (gitignored) and fill in
 project_id       = "your-gcp-project-id"
 credentials_file = "C:/Users/you/.gcp/rage-sa.json"
+# optional: bucket names are global; set one if <project_id>-rage-lake is taken
+# bucket_name    = "my-unique-rage-lake"

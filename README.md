@@ -214,6 +214,7 @@ In the bucket (Cloud Console → Cloud Storage) you see `achievements/` with one
   - **Reviews:** set the input `since`. Everything updated since then is fetched again.
   - **Missed schedule dates:** **Triggers → daily → Backfill**. Each run is incremental and catches up.
   - **Achievement history** can't be backfilled: Steam only returns today's values. That's why the snapshot runs on GitHub Actions and not on a laptop.
+- **One run at a time:** `concurrency.limit: 1` queues a second execution until the first is done. After the stack was down, the trigger catches up the missed days, and each catch-up run is incremental.
 - **Failure handling:** a run that crashes is logged as `failed` in `ingestion_runs` and does not move the high-water mark, so the next run fetches the same range again. A failed data-quality check fails the Kestra execution.
 
 **Edit a flow:** change the file in `orchestration/flows/`, then run `docker compose restart kestra`.
@@ -246,9 +247,10 @@ Steam only provides the *current* achievement percentages, so a missed day can n
 - **Orchestrator runs locally:** Kestra runs in Docker Compose on a laptop, so the daily trigger only fires while the stack is up. Missed days are caught up with a trigger backfill. The achievement snapshot doesn't depend on this, because it runs on GitHub Actions.
 - **Full backfill is slow:** ~3 h because of Steam's undocumented rate limit. For a quick check, use the `since` input.
 - **Full rebuild per run:** the transform reads the whole lake every day (~600 MB, a few cents). Fine at this size; an incremental `MERGE` would be the next step if the lake grew a lot.
-- **Lake grows with every backfill:** a full backfill adds another ~600 MB of review pages. Staging deduplicates, but old pages are not deleted. A bucket lifecycle rule could remove them.
+- **Lake grows with every backfill:** a full backfill adds another ~600 MB of review pages. Staging deduplicates, but old pages are not deleted. Our own lake holds the full backfill twice (1.16M rows for 579k reviews): when Kestra first started, its catch-up of missed schedule days ran in parallel with our manual backfill. Since then the flow allows only one execution at a time. A bucket lifecycle rule could remove old pages.
 - **English only:** we only analyse English reviews.
 - **Name matching:** boss mentions are found by matching names and nicknames from our seed table. Expect some false positives (e.g. the spell *Meteorite of Astel*) and misses. Ambiguous aliases ("godfrey", "mohg") count for one boss only. Precision was not measured on a labelled sample.
+- **Ranking mixes one- and two-signal bosses:** optional bosses only have the review signal, so a single high lift from few mentions can top the list (Loretta, 64 mentions). Filter on `signals_used = 2` for main-path bosses only.
 - **Not true churn:** achievement % is a share of *all owners*, including people who never really played. Drop-offs compare bosses to each other; they don't measure how many players quit overall.
 - **Deleted reviews** stay in the lake and in staging. Incremental loads can't see deletions.
 - **Key handling:** the service account key is a JSON file on the developer's machine, copied into a local Docker volume. It has broad roles (Admin) for simplicity. In production we would use workload identity or a secret manager and narrower roles.
@@ -260,8 +262,8 @@ Team 14: Elena Arganova and Leonardo Cesconi.
 
 | | Main responsibility |
 |---|---|
-| Student A | review ingestion (pagination, incremental loads), boss matching, orchestration |
-| Student B | achievement snapshots, Docker, Terraform + BigQuery |
+| Elena Arganova | review ingestion (pagination, incremental loads), boss matching, orchestration |
+| Leonardo Cesconi | achievement snapshots, Docker, Terraform + BigQuery |
 
 We build the transformations and the rage index together. We both review each other's work and can explain the whole pipeline.
 

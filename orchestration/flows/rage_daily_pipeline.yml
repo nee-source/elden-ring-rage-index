@@ -6,6 +6,12 @@
 id: daily_pipeline
 namespace: rage
 
+# one execution at a time: two runs started together would both see the same
+# high-water mark and fetch the same reviews twice (safe, but wasteful)
+concurrency:
+  limit: 1
+  behavior: QUEUE
+
 inputs:
   - id: since
     type: STRING

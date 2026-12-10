@@ -19,3 +19,9 @@ variable "dataset_id" {
   type        = string
   default     = "rage_index"
 }
+
+variable "bucket_name" {
+  description = "Lake bucket name; leave empty for <project_id>-rage-lake (bucket names are global)"
+  type        = string
+  default     = null
+}
