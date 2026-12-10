@@ -21,6 +21,8 @@ venv/
 # gcp keys
 *.json.key
 *-credentials.json
+*-sa.json
+gcp-key*.json
 
 # os / editor
 .DS_Store

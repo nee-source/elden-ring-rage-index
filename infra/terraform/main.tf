@@ -1,6 +1,6 @@
 # Cloud resources for the final milestone: one GCS bucket (the lake for raw
 # API responses) and one BigQuery dataset (staging + marts).
-# Usage: see README, "Cloud setup".
+# Usage: see README, "Setup and run".
 
 terraform {
   required_version = ">= 1.6"

@@ -90,7 +90,7 @@ The boss dimension comes from the two seeds. `boss_key` is the conformed key tha
 
 ### Why these partitioning and clustering choices
 
-- **`stg_reviews`, `boss_mentions_daily`: monthly partitions on the review date.** The analytical questions filter on when a review was written. Daily partitions would give ~1,800 partitions of ~300 rows each. That is far below the size where partitioning pays off, and close to BigQuery's limit of 4,000 partitions per table. Monthly partitions are ~60 partitions of ~10k rows.
+- **`stg_reviews`, `boss_mentions_daily`: monthly partitions on the review date.** The analytical questions filter on when a review was written. Daily partitions would give ~1,800 partitions of ~300 rows each. That is far below the size where partitioning pays off (BigQuery's guidance is to prefer clustering when partitions would be small), and every new day would add a partition to the metadata. Monthly partitions are ~60 partitions of ~10k rows.
 - **`stg_achievement_snapshot`, `boss_funnel_daily`: daily partitions on `snapshot_date`.** There is one snapshot per day, and the ranking reads only the latest day, so BigQuery scans a single partition.
 - **Clustering on the join and group key:** `recommendationid` for the join from the bridge to reviews, `boss_key` wherever we group or filter by boss.
 - **No partitioning** for tables with fewer than ~20k rows (seeds, bridge, ranking). It would only add metadata.

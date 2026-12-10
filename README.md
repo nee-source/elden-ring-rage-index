@@ -175,7 +175,7 @@ Run these in the BigQuery console (replace `your-project`), or with `bq query --
 ```sql
 -- 1. the data product
 SELECT rank, display_name, rage_index, dropoff_pct, negative_lift, mentions_total, median_playtime_h
-FROM `your-project.rage_index.boss_rage_ranking` ORDER BY rank LIMIT 10;
+FROM `your-project.rage_index.boss_rage_ranking` WHERE rank IS NOT NULL ORDER BY rank LIMIT 10;
 
 -- 2. the run log: one row per ingestion run
 SELECT run_id, source, status, files_written, rows_fetched, gcs_prefix
