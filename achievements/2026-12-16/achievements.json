@@ -1,6 +1,6 @@
 {
   "snapshot_date": "2026-12-16",
-  "fetched_at": "2026-12-16T01:16:25+00:00",
+  "fetched_at": "2026-12-16T16:01:04+00:00",
   "app_id": "1245620",
   "source_url": "https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=1245620",
   "response": {
