@@ -1,0 +1,180 @@
+{
+  "snapshot_date": "2027-01-01",
+  "fetched_at": "2027-01-01T13:43:24+00:00",
+  "app_id": "1245620",
+  "source_url": "https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=1245620",
+  "response": {
+    "achievementpercentages": {
+      "achievements": [
+        {
+          "name": "ACH39",
+          "percent": "74.5"
+        },
+        {
+          "name": "ACH25",
+          "percent": "70.5"
+        },
+        {
+          "name": "ACH04",
+          "percent": "64.6"
+        },
+        {
+          "name": "ACH40",
+          "percent": "60.2"
+        },
+        {
+          "name": "ACH26",
+          "percent": "58.8"
+        },
+        {
+          "name": "ACH18",
+          "percent": "57.4"
+        },
+        {
+          "name": "ACH34",
+          "percent": "57.2"
+        },
+        {
+          "name": "ACH35",
+          "percent": "54.9"
+        },
+        {
+          "name": "ACH05",
+          "percent": "52.7"
+        },
+        {
+          "name": "ACH31",
+          "percent": "50.4"
+        },
+        {
+          "name": "ACH29",
+          "percent": "49.5"
+        },
+        {
+          "name": "ACH06",
+          "percent": "49.1"
+        },
+        {
+          "name": "ACH28",
+          "percent": "47.4"
+        },
+        {
+          "name": "ACH13",
+          "percent": "45.1"
+        },
+        {
+          "name": "ACH21",
+          "percent": "44.6"
+        },
+        {
+          "name": "ACH41",
+          "percent": "43.7"
+        },
+        {
+          "name": "ACH38",
+          "percent": "43.6"
+        },
+        {
+          "name": "ACH07",
+          "percent": "43.1"
+        },
+        {
+          "name": "ACH33",
+          "percent": "42.9"
+        },
+        {
+          "name": "ACH20",
+          "percent": "42.8"
+        },
+        {
+          "name": "ACH27",
+          "percent": "42.6"
+        },
+        {
+          "name": "ACH37",
+          "percent": "41.4"
+        },
+        {
+          "name": "ACH10",
+          "percent": "41.2"
+        },
+        {
+          "name": "ACH09",
+          "percent": "40.3"
+        },
+        {
+          "name": "ACH11",
+          "percent": "40.1"
+        },
+        {
+          "name": "ACH32",
+          "percent": "39.4"
+        },
+        {
+          "name": "ACH24",
+          "percent": "39.4"
+        },
+        {
+          "name": "ACH36",
+          "percent": "39.3"
+        },
+        {
+          "name": "ACH22",
+          "percent": "38.7"
+        },
+        {
+          "name": "ACH23",
+          "percent": "37.7"
+        },
+        {
+          "name": "ACH08",
+          "percent": "36.1"
+        },
+        {
+          "name": "ACH30",
+          "percent": "34.5"
+        },
+        {
+          "name": "ACH12",
+          "percent": "29.8"
+        },
+        {
+          "name": "ACH19",
+          "percent": "28.8"
+        },
+        {
+          "name": "ACH02",
+          "percent": "27.9"
+        },
+        {
+          "name": "ACH01",
+          "percent": "23.7"
+        },
+        {
+          "name": "ACH14",
+          "percent": "18.1"
+        },
+        {
+          "name": "ACH17",
+          "percent": "17.6"
+        },
+        {
+          "name": "ACH15",
+          "percent": "17.5"
+        },
+        {
+          "name": "ACH16",
+          "percent": "17.1"
+        },
+        {
+          "name": "ACH03",
+          "percent": "16.3"
+        },
+        {
+          "name": "ACH00",
+          "percent": "10.4"
+        }
+      ]
+    }
+  }
+}
